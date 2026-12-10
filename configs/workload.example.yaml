@@ -1,0 +1,5 @@
+server:
+  listen: ":8081"
+work:
+  default_duration: 2s
+  max_duration: 30s
