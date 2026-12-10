@@ -1,0 +1,23 @@
+services:
+  controller:
+    build:
+      context: .
+      dockerfile: Dockerfile.controller
+    command: ["-config", "/etc/cluster/controller.yaml"]
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./configs/controller.example.yaml:/etc/cluster/controller.yaml:ro
+
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    environment:
+      CONTROLLER_URL: http://controller:8080
+      NODE_NAME: dev-node-1
+      AGENT_TOKEN: change-me
+    depends_on:
+      - controller
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
