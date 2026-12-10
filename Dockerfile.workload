@@ -1,0 +1,12 @@
+FROM golang:1.22-alpine AS build
+WORKDIR /src
+COPY go.mod ./
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -o /out/workload ./cmd/workload
+
+FROM alpine:3.20
+RUN adduser -D -H app
+USER app
+COPY --from=build /out/workload /usr/local/bin/workload
+EXPOSE 8081
+ENTRYPOINT ["/usr/local/bin/workload"]
