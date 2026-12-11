@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,7 +22,10 @@ type StartRequest struct {
 	HostPort  int    `json:"host_port"`
 }
 
-var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
+var (
+	idPattern  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
+	httpClient = &http.Client{Timeout: 5 * time.Second}
+)
 
 func runDocker(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -46,12 +50,66 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 	_ = json.NewEncoder(w).Encode(data)
 }
 
+// Отправка heartbeat контроллеру
+func sendHeartbeat(controllerURL, nodeID string) {
+	body, _ := json.Marshal(map[string]string{
+		"node_id": nodeID,
+	})
+
+	req, err := http.NewRequest(
+		http.MethodPost,
+		controllerURL+"/agents/heartbeat",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		log.Printf("Heartbeat request error: %v", err)
+		return
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		log.Printf("Heartbeat failed: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("Heartbeat rejected: HTTP %d", resp.StatusCode)
+		return
+	}
+
+	log.Printf("Heartbeat sent: node=%s", nodeID)
+}
+
+// Периодическая отправка heartbeat
+func startHeartbeat(controllerURL, nodeID string) {
+	go func() {
+		sendHeartbeat(controllerURL, nodeID)
+
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+
+		for range ticker.C {
+			sendHeartbeat(controllerURL, nodeID)
+		}
+	}()
+}
+
 func main() {
 	nodeID := os.Getenv("NODE_ID")
 	if nodeID == "" {
-		nodeID = "local-node"
+		nodeID = "node-1"
 	}
 
+	controllerURL := os.Getenv("CONTROLLER_URL")
+	if controllerURL == "" {
+		controllerURL = "http://localhost:8082"
+	}
+	controllerURL = strings.TrimRight(controllerURL, "/")
+
+	// Проверка агента
 	http.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status":  "healthy",
@@ -59,6 +117,7 @@ func main() {
 		})
 	})
 
+	// Запуск реплики
 	http.HandleFunc("POST /replicas", func(w http.ResponseWriter, r *http.Request) {
 		if !authorized(r) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
@@ -66,6 +125,7 @@ func main() {
 		}
 
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
 		var req StartRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
@@ -76,6 +136,7 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid replica_id"})
 			return
 		}
+
 		if req.Image == "" {
 			req.Image = "cluster-workload:dev"
 		}
@@ -88,6 +149,7 @@ func main() {
 		}
 
 		name := "replica-" + req.ReplicaID
+
 		output, err := runDocker(
 			"run", "-d",
 			"--name", name,
@@ -95,21 +157,26 @@ func main() {
 			"-e", "NODE_ID="+req.NodeID,
 			req.Image,
 		)
+
 		if err != nil {
 			log.Printf("docker run failed: %s", output)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to start replica", "details": output})
+			writeJSON(w, http.StatusInternalServerError, map[string]string{
+				"error":   "failed to start replica",
+				"details": output,
+			})
 			return
 		}
 
-		writeJSON(w, http.StatusCreated, map[string]string{
-			"replica_id": req.ReplicaID,
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"replica_id":   req.ReplicaID,
 			"container_id": output,
-			"node_id": req.NodeID,
-			"status": "running",
-			"url": fmt.Sprintf("http://localhost:%d", req.HostPort),
+			"node_id":      req.NodeID,
+			"status":       "running",
+			"url":          fmt.Sprintf("http://localhost:%d", req.HostPort),
 		})
 	})
 
+	// Остановка реплики
 	http.HandleFunc("DELETE /replicas/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !authorized(r) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
@@ -125,17 +192,26 @@ func main() {
 		output, err := runDocker("rm", "-f", "replica-"+id)
 		if err != nil {
 			log.Printf("docker rm failed: %s", output)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to remove replica", "details": output})
+			writeJSON(w, http.StatusInternalServerError, map[string]string{
+				"error":   "failed to remove replica",
+				"details": output,
+			})
 			return
 		}
 
 		writeJSON(w, http.StatusOK, map[string]string{
 			"replica_id": id,
-			"status": "removed",
+			"status":     "removed",
 		})
 	})
 
 	addr := ":8081"
+
+	// Запускаем периодический heartbeat
+	startHeartbeat(controllerURL, nodeID)
+
 	log.Printf("Agent for node %s listening on %s", nodeID, addr)
+	log.Printf("Controller URL: %s", controllerURL)
+
 	log.Fatal(http.ListenAndServe(addr, nil))
 }
