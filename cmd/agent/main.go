@@ -50,6 +50,36 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 	_ = json.NewEncoder(w).Encode(data)
 }
 
+// Регистрация агента в контроллере
+func registerAgent(controllerURL, nodeID string) {
+	body, _ := json.Marshal(map[string]string{
+		"node_id": nodeID,
+		"url":     "http://localhost:8081",
+	})
+
+	for {
+		resp, err := httpClient.Post(
+			controllerURL+"/agents/register",
+			"application/json",
+			bytes.NewReader(body),
+		)
+
+		if err == nil {
+			if resp.StatusCode == http.StatusCreated {
+				resp.Body.Close()
+				log.Printf("Agent registered: node=%s", nodeID)
+				return
+			}
+			log.Printf("Registration rejected: HTTP %d", resp.StatusCode)
+			resp.Body.Close()
+		} else {
+			log.Printf("Registration failed: %v", err)
+		}
+
+		time.Sleep(5 * time.Second)
+	}
+}
+
 // Отправка heartbeat контроллеру
 func sendHeartbeat(controllerURL, nodeID string) {
 	body, _ := json.Marshal(map[string]string{
@@ -208,6 +238,8 @@ func main() {
 	addr := ":8081"
 
 	// Запускаем периодический heartbeat
+
+	go registerAgent(controllerURL, nodeID)
 	startHeartbeat(controllerURL, nodeID)
 
 	log.Printf("Agent for node %s listening on %s", nodeID, addr)
