@@ -147,6 +147,37 @@ func main() {
 		})
 	})
 
+	// Список запущенных реплик
+	http.HandleFunc("GET /replicas", func(w http.ResponseWriter, r *http.Request) {
+		if !authorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{
+				"error": "unauthorized",
+			})
+			return
+		}
+
+		output, err := runDocker(
+			"ps",
+			"--filter", "name=replica-",
+			"--format", "{{.Names}}",
+		)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{
+				"error": "failed to list replicas",
+			})
+			return
+		}
+
+		replicas := strings.Fields(output)
+		for i, name := range replicas {
+			replicas[i] = strings.TrimPrefix(name, "replica-")
+		}
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"replicas": replicas,
+			"node_id":  nodeID,
+		})
+	})
 	// Запуск реплики
 	http.HandleFunc("POST /replicas", func(w http.ResponseWriter, r *http.Request) {
 		if !authorized(r) {

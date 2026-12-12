@@ -29,10 +29,11 @@ type StartRequest struct {
 }
 
 var (
-	mu      sync.RWMutex
-	agents  = make(map[string]Agent)
-	client  = &http.Client{Timeout: 65 * time.Second}
-	timeout = 15 * time.Second
+	mu              sync.RWMutex
+	agents          = make(map[string]Agent)
+	desiredReplicas = make(map[string]StartRequest)
+	client          = &http.Client{Timeout: 65 * time.Second}
+	timeout         = 15 * time.Second
 )
 
 func writeJSON(w http.ResponseWriter, code int, data any) {
@@ -150,7 +151,11 @@ func main() {
 			return
 		}
 		defer response.Body.Close()
-
+		if response.StatusCode >= 200 && response.StatusCode < 300 {
+			mu.Lock()
+			desiredReplicas[req.ReplicaID] = req
+			mu.Unlock()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(response.StatusCode)
 		_, _ = io.Copy(w, response.Body)
